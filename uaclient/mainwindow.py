@@ -22,6 +22,7 @@ from PyQt6.QtGui import QAction, QCloseEvent, QIcon, QStandardItem, QStandardIte
 from PyQt6.QtWidgets import (
     QApplication,
     QDialog,
+    QDockWidget,
     QHeaderView,
     QMainWindow,
     QMenu,
@@ -37,6 +38,7 @@ from asyncua.sync import SyncNode
 from uaclient.application_certificate_dialog import ApplicationCertificateDialog
 from uaclient.connection_dialog import ConnectionDialog
 from uaclient.graphwidget import GraphUI
+from uaclient.cell_status_widget import CellStatusUI
 from uaclient.mainwindow_ui import Ui_MainWindow
 from uaclient.uaclient import UaClient
 
@@ -338,6 +340,14 @@ class Window(QMainWindow):
         self.event_ui = EventUI(self, self.uaclient)
         self.graph_ui = GraphUI(self, self.uaclient)
 
+        # restoreState()가 도크를 objectName으로 찾아야 하므로, 아래 resize/
+        # restoreState 호출보다 반드시 먼저 만든다.
+        self.cell_status_ui = CellStatusUI(self, self.uaclient)
+        self.cellStatusDockWidget = QDockWidget("셀 상태", self)
+        self.cellStatusDockWidget.setObjectName("cellStatusDockWidget")
+        self.cellStatusDockWidget.setWidget(self.cell_status_ui)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.cellStatusDockWidget)
+
         self.ui.addrComboBox.currentTextChanged.connect(self._uri_changed)
         self._uri_changed(self.ui.addrComboBox.currentText())
 
@@ -507,6 +517,7 @@ class Window(QMainWindow):
         self.tree_ui.set_root_node(self.uaclient.client.nodes.root)
         self.ui.treeView.setFocus()
         self.load_current_node()
+        self.cell_status_ui.on_connected()
         self._apply_ui_state("connected")
 
     def _update_address_list(self, uri: str) -> None:
@@ -531,6 +542,7 @@ class Window(QMainWindow):
             self.attrs_ui.clear()
             self.datachange_ui.clear()
             self.event_ui.clear()
+            self.cell_status_ui.clear()
             self._apply_ui_state("idle")
 
     def closeEvent(self, event: QCloseEvent | None) -> None:
