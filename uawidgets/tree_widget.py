@@ -172,6 +172,11 @@ class TreeWidget(QObject):
             raise ex
         return node
 
+    def get_parent_node(self, idx: QModelIndex | None = None) -> SyncNode | None:
+        if idx is None:
+            idx = self.view.currentIndex()
+        return self.get_current_node(idx.parent())
+
 
 class TreeViewModel(QStandardItemModel):
 
