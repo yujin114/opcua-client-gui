@@ -39,6 +39,10 @@ from uaclient.application_certificate_dialog import ApplicationCertificateDialog
 from uaclient.connection_dialog import ConnectionDialog
 from uaclient.graphwidget import GraphUI
 from uaclient.cell_status_widget import CellStatusUI
+from uaclient.program_widget import ProgramsUI
+from uaclient.jog_widget import JogUI
+from uaclient.block_program_widget import BlockProgramUI
+from uaclient.teach_widget import TeachUI
 from uaclient.mainwindow_ui import Ui_MainWindow
 from uaclient.uaclient import UaClient
 
@@ -348,6 +352,34 @@ class Window(QMainWindow):
         self.cellStatusDockWidget.setWidget(self.cell_status_ui)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.cellStatusDockWidget)
 
+        self.programs_ui = ProgramsUI(self, self.uaclient)
+        self.programsDockWidget = QDockWidget("Programs", self)
+        self.programsDockWidget.setObjectName("programsDockWidget")
+        self.programsDockWidget.setWidget(self.programs_ui)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.programsDockWidget)
+        self.tabifyDockWidget(self.cellStatusDockWidget, self.programsDockWidget)
+
+        self.jog_ui = JogUI(self, self.uaclient)
+        self.jogDockWidget = QDockWidget("Jog", self)
+        self.jogDockWidget.setObjectName("jogDockWidget")
+        self.jogDockWidget.setWidget(self.jog_ui)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.jogDockWidget)
+        self.tabifyDockWidget(self.programsDockWidget, self.jogDockWidget)
+
+        self.block_program_ui = BlockProgramUI(self, self.uaclient)
+        self.blockProgramDockWidget = QDockWidget("Program Builder", self)
+        self.blockProgramDockWidget.setObjectName("blockProgramDockWidget")
+        self.blockProgramDockWidget.setWidget(self.block_program_ui)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.blockProgramDockWidget)
+        self.tabifyDockWidget(self.jogDockWidget, self.blockProgramDockWidget)
+
+        self.teach_ui = TeachUI(self, self.uaclient)
+        self.teachDockWidget = QDockWidget("Teach", self)
+        self.teachDockWidget.setObjectName("teachDockWidget")
+        self.teachDockWidget.setWidget(self.teach_ui)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.teachDockWidget)
+        self.tabifyDockWidget(self.blockProgramDockWidget, self.teachDockWidget)
+
         self.ui.addrComboBox.currentTextChanged.connect(self._uri_changed)
         self._uri_changed(self.ui.addrComboBox.currentText())
 
@@ -470,6 +502,10 @@ class Window(QMainWindow):
             self.ui.subView,
             self.ui.evView,
             self.ui.graphDockWidget,
+            self.programs_ui,
+            self.jog_ui,
+            self.block_program_ui,
+            self.teach_ui,
         ):
             view.setEnabled(connected)
 
@@ -518,6 +554,10 @@ class Window(QMainWindow):
         self.ui.treeView.setFocus()
         self.load_current_node()
         self.cell_status_ui.on_connected()
+        self.programs_ui.on_connected()
+        self.jog_ui.on_connected()
+        self.block_program_ui.on_connected()
+        self.teach_ui.on_connected()
         self._apply_ui_state("connected")
 
     def _update_address_list(self, uri: str) -> None:
@@ -543,6 +583,10 @@ class Window(QMainWindow):
             self.datachange_ui.clear()
             self.event_ui.clear()
             self.cell_status_ui.clear()
+            self.programs_ui.clear()
+            self.jog_ui.clear()
+            self.block_program_ui.clear()
+            self.teach_ui.clear()
             self._apply_ui_state("idle")
 
     def closeEvent(self, event: QCloseEvent | None) -> None:

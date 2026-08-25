@@ -104,6 +104,86 @@ uv run python release.py    # bumps pyproject.toml, tags, uv build, uv publish
 because the 2.x line is still in pre-release. Drop the source entry once
 `asyncua>=2.0` is on PyPI.
 
+## RX Cell 연결 (rx_poc 포크 추가 사항)
+
+`rx-opcua-aggregator`가 `docker-compose.yml`에서 `4840:4840`으로 모든
+인터페이스에 열려 있으므로, 별도 설정 없이 주소창에
+`opc.tcp://<이 머신의 LAN IP>:4840/LaserCell`을 입력하면 다른 노트북에서도
+접속된다. 방화벽에서 4840/tcp만 허용하면 된다.
+
+### 로컬 개발 스택 기동 (Isaac Sim 검증용)
+
+`rx-platform` 컨테이너 안에서, 이 순서로 기동한다 — provider가 먼저 떠서
+브릿지에 연결된 뒤에 runtime을, runtime이 뜬 뒤에 aggregator를 띄워야 한다.
+`--store`는 매번 새 이름(`teachN.db`)을 쓰는 걸 권장 — 같은 store를 재사용하면
+아그리게이터 pid가 우연히 재사용될 때 job_id가 충돌해서
+`RX-COMMAND-RECEIPT-DIAGNOSTIC-UNMAPPED`로 실패할 수 있다.
+
+```bash
+# 1) 컨테이너 안, /opt/rx/src 에서 — store 프로비저닝(최초 1회, store당)
+/opt/rx/stage/bin/rx-cell-runtime provision \
+  --store /tmp/teachN.db --cell cell-1 --stream stream-1 \
+  --profile-digest 966b8717219658580f62af3f4771c99750dc5f34cca6b2b3d044a5d55dc05d0e \
+  --schema-digest schema-v1
+
+# 2) provider — --bridge는 omy_bridge가 듣는 곳. 로컬 Isaac Sim 테스트면
+#    cyclo_jazzy 컨테이너가 아니라 도커 브리지 게이트웨이 IP로 잡아야 한다
+#    (docker inspect rx-platform으로 확인, 보통 172.18.0.1)
+/opt/rx/stage/bin/rx-omy-provider-host \
+  --socket /tmp/teach-provider3.sock --store /tmp/omy-providerN.db \
+  --bridge 172.18.0.1:7601 --dispatch --telemetry-socket /tmp/omy-telemetry.sock
+
+# 3) runtime
+/opt/rx/stage/bin/rx-cell-runtime start \
+  --store /tmp/teachN.db --socket /tmp/teach-command3.sock \
+  --cell cell-1 --stream stream-1 \
+  --catalog contracts/catalog --profile tests/profiles/teach_min.machine_profile.yaml \
+  --provider-socket /tmp/teach-provider3.sock
+
+# 4) aggregator — 이제 opc.tcp://127.0.0.1:4840/LaserCell 로 접속 가능
+/opt/rx/stage/bin/rx-opcua-aggregator \
+  /tmp/teachN.db /tmp/teachN-adapter.txt /tmp/teachN-invocation.txt \
+  cell-1 /tmp/teach-command3.sock /tmp/omy-telemetry.sock
+```
+
+Isaac Sim 쪽(별도 컨테이너 3개, 순서대로):
+
+```bash
+# aw_ws 컨테이너: Isaac Sim
+./third_party/IsaacLab/isaaclab.sh -p scripts/omy_cell_demo.py \
+  --grasp friction --control rx --rx-localhost --headless
+
+# cyclo_jazzy 컨테이너: pendant_sim(가짜 ros2_control) + omy_bridge
+export PENDANT_RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+ros2 launch pendant_sim isaac.launch.py
+ros2 run omy_bridge omy_bridge 0.0.0.0 7601
+
+# 필요하면 RViz로 눈으로 확인 (rx_poc/install/setup.bash 소싱 필수 —
+# 안 하면 메시 로드 실패로 "Errors loading geometry"가 뜬다)
+source install/setup.bash && ros2 run rviz2 rviz2 \
+  -d install/open_manipulator_description/share/open_manipulator_description/rviz/open_manipulator.rviz
+```
+
+모션 도어가 처음엔 INHIBITED로 닫혀 있어서 Jog를 눌러도 아무 반응이 없을 수
+있다 — `rx-omy-cell --host <bridge-ip> --port 7601 --servo on --dispatch`로
+한 번 열어줘야 한다 (`device.permit_motion!`).
+
+### 실물 로봇 연결 시 (내일)
+
+위와 완전히 동일한 명령어에서 **provider의 `--bridge` IP만 로봇의 실제 IP로
+바꾸면 된다.** omy_bridge가 로봇 쪽에서 이미 같은 프로토콜(`rx.provider.v1`,
+TCP)로 떠 있다고 가정. RViz/Isaac Sim 단계는 실물에서는 필요 없음(있으면
+그냥 관찰용).
+
+### 알려진 제약 — 실물 연결 전 반드시 재확인
+
+`rx_provider_omy`가 `safety.mirror_state?`/`cell.physical_mode?`를 항상
+`OK`/`AUTO`로 답하도록 임시 처리되어 있다(`omy_provider.cpp`에 주석으로
+명시). 실제 안전 PLC 미러가 전혀 없는 상태에서 "안전함"을 주장하는 것이므로,
+Isaac Sim 검증에는 문제없지만 **실물 로봇에 연결하기 전에 이 부분을 반드시
+다시 검토해야 한다** — 진짜 안전 인터록이 붙기 전까지는 이 값이 항상 참을
+반환한다는 뜻이다.
+
 ## TODO
 
 - History read.
