@@ -3,6 +3,9 @@
 Simple OPC-UA GUI client built on [asyncua](https://github.com/FreeOpcUa/opcua-asyncio)
 and PyQt6.
 
+This is a fork of [FreeOpcUa/opcua-client-gui](https://github.com/FreeOpcUa/opcua-client-gui)
+(GPLv3, see [LICENSE](LICENSE)), maintained here for ROBOTIS-move's `rx_poc` project.
+
 ![Screenshot](/screenshot.png?raw=true "Screenshot")
 
 PRs welcome for any wished improvements.
@@ -24,6 +27,8 @@ PRs welcome for any wished improvements.
 - Context menu with handy helpers: copy NodeId, or copy the full browse path
   so you can paste it into your own code:
   `client.nodes.root.get_child(['0:Objects', '2:MyNode'])`.
+- Cell Status dock, reusing the existing OPC UA subscription mechanism
+  (`rx_poc` fork addition).
 
 ## Install
 
