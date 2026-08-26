@@ -129,9 +129,12 @@ because the 2.x line is still in pre-release. Drop the source entry once
 # 2) provider — --bridge는 omy_bridge가 듣는 곳. 로컬 Isaac Sim 테스트면
 #    cyclo_jazzy 컨테이너가 아니라 도커 브리지 게이트웨이 IP로 잡아야 한다
 #    (docker inspect rx-platform으로 확인, 보통 172.18.0.1)
+#    --at-target-rad는 Isaac Sim 전용 옵션(아래 "알려진 제약" 참고) — 실물에는
+#    절대 붙이지 않는다.
 /opt/rx/stage/bin/rx-omy-provider-host \
   --socket /tmp/teach-provider3.sock --store /tmp/omy-providerN.db \
-  --bridge 172.18.0.1:7601 --dispatch --telemetry-socket /tmp/omy-telemetry.sock
+  --bridge 172.18.0.1:7601 --dispatch --telemetry-socket /tmp/omy-telemetry.sock \
+  --at-target-rad 0.01
 
 # 3) runtime
 /opt/rx/stage/bin/rx-cell-runtime start \
@@ -168,21 +171,49 @@ source install/setup.bash && ros2 run rviz2 rviz2 \
 있다 — `rx-omy-cell --host <bridge-ip> --port 7601 --servo on --dispatch`로
 한 번 열어줘야 한다 (`device.permit_motion!`).
 
+### job이 fault 났을 때 (RECOVERY_REQUIRED)
+
+Jog/Program 실행 중 job 하나가 실패하면(아래 "알려진 제약"의 Isaac Sim
+트래젝토리 미실행처럼) 해당 Cell의 run이 `RECOVERY_REQUIRED`로 잠기고, 그
+뒤로는 뭘 눌러도 `AUTHORIZE_RUN_FAILED: RECOVERY_REQUIRED`만 뜬다 — 몇 초
+기다린다고 풀리지 않는다. 지금은 이걸 OPC-UA로 풀어주는 가벼운 "Recover"
+메서드가 없다(도메인 로직엔 `ApproveRecovery`가 있지만 role/physical_mode/
+held-declaration 전제조건이 걸려 있어 아직 연결 안 함) — **provider,
+runtime, aggregator 세 프로세스를 전부 죽이고 새 store 번호로 다시 띄우는
+것만이 지금 유일한 복구 방법**이다:
+
+```bash
+# rx-platform 컨테이너 안
+pkill -9 -f 'rx-omy-provider-host'
+pkill -9 -f 'rx-cell-runtime start'
+pkill -9 -f 'rx-opcua-aggregator'
+sleep 1
+# 그 다음 위 1)~4)를 새 N으로 다시 실행
+```
+
 ### 실물 로봇 연결 시 (내일)
 
 위와 완전히 동일한 명령어에서 **provider의 `--bridge` IP만 로봇의 실제 IP로
-바꾸면 된다.** omy_bridge가 로봇 쪽에서 이미 같은 프로토콜(`rx.provider.v1`,
+바꾸고 `--at-target-rad`는 빼면 된다** (안 붙이면 실측된 기본값 0.001 rad
+그대로 감). omy_bridge가 로봇 쪽에서 이미 같은 프로토콜(`rx.provider.v1`,
 TCP)로 떠 있다고 가정. RViz/Isaac Sim 단계는 실물에서는 필요 없음(있으면
 그냥 관찰용).
 
 ### 알려진 제약 — 실물 연결 전 반드시 재확인
 
-`rx_provider_omy`가 `safety.mirror_state?`/`cell.physical_mode?`를 항상
-`OK`/`AUTO`로 답하도록 임시 처리되어 있다(`omy_provider.cpp`에 주석으로
-명시). 실제 안전 PLC 미러가 전혀 없는 상태에서 "안전함"을 주장하는 것이므로,
-Isaac Sim 검증에는 문제없지만 **실물 로봇에 연결하기 전에 이 부분을 반드시
-다시 검토해야 한다** — 진짜 안전 인터록이 붙기 전까지는 이 값이 항상 참을
-반환한다는 뜻이다.
+- `rx_provider_omy`가 `safety.mirror_state?`/`cell.physical_mode?`를 항상
+  `OK`/`AUTO`로 답하도록 임시 처리되어 있다(`omy_provider.cpp`에 주석으로
+  명시). 실제 안전 PLC 미러가 전혀 없는 상태에서 "안전함"을 주장하는
+  것이므로, Isaac Sim 검증에는 문제없지만 **실물 로봇에 연결하기 전에 이
+  부분을 반드시 다시 검토해야 한다** — 진짜 안전 인터록이 붙기 전까지는 이
+  값이 항상 참을 반환한다는 뜻이다.
+- **Isaac Sim이 가끔(대략 30번 중 1번꼴) Jog 트래젝토리를 아예 실행하지
+  않는다** — `/joint_states` 속도가 0으로 유지되는 걸 직접 확인해서 RX
+  코드가 아니라 Isaac Sim/`topic_based_ros2_control` 쪽 문제로 확인됨
+  (2026-08-25/26 검증). `at_target_rad`를 넓혀도 고쳐지지 않는 유형(진짜로
+  안 움직인 것)이라 임계값 튜닝으로는 못 없앤다 — 실물 로봇의 자체 모터
+  컨트롤러에는 이 실패 모드가 없을 것으로 보이지만, 내일 실물 연결 시에도
+  첫 며칠은 이 가능성을 염두에 두고 지켜볼 것.
 
 ## TODO
 
