@@ -111,7 +111,63 @@ because the 2.x line is still in pre-release. Drop the source entry once
 `opc.tcp://<이 머신의 LAN IP>:4840/LaserCell`을 입력하면 다른 노트북에서도
 접속된다. 방화벽에서 4840/tcp만 허용하면 된다.
 
-### 로컬 개발 스택 기동 (Isaac Sim 검증용)
+### 빠른 시작 — `restart_stack.sh`
+
+`rx-platform` 컨테이너 안의 `/tmp/restart_stack.sh`가 아래 "수동 기동
+순서"를 전부 대신 해준다. **평소엔 이 스크립트 하나만 알면 된다.**
+
+```bash
+docker exec -it rx-platform bash
+/tmp/restart_stack.sh          # 숫자 없이 — 다음 store 번호를 알아서 골라 씀
+```
+
+이게 하는 일: provider → runtime → aggregator를 기존 프로세스 정리 후
+순서대로(각 단계 사이에 붙을 시간을 주고) 새 store로 재기동하고,
+`--at-target-rad 0.02`(아래 "알려진 제약" 참고)까지 붙여서 띄운다. 끝나면
+`=== provider ===`/`=== runtime ===`/`=== aggregator ===` 로그를 보여준다 —
+provider/runtime 쪽에 에러 없이 `ready`/`command_api=available`이 보이면
+정상이다.
+
+**이 스크립트는 컨테이너 `/tmp`에만 있어서 컨테이너를 새로 만들면
+사라진다.** 없어졌으면 아래 전체 내용을 그대로 파일로 만들어서
+(`docker cp` 또는 컨테이너 안에서 직접 `cat > /tmp/restart_stack.sh <<'EOF' ... EOF`)
+`chmod +x`만 다시 해주면 된다:
+
+```bash
+#!/bin/bash
+set -e
+PROFILE_DIGEST=966b8717219658580f62af3f4771c99750dc5f34cca6b2b3d044a5d55dc05d0e
+cd /opt/rx/src
+# N은 생략 가능 -- 생략하면 디스크에 있는 teach*.db 중 제일 큰 번호+1을 씀.
+N="$1"
+if [ -z "$N" ]; then
+  LAST=$(ls /tmp/teach*.db 2>/dev/null | sed -E 's#.*/teach([0-9]+)\.db#\1#' | sort -n | tail -1)
+  N=$(( ${LAST:-0} + 1 ))
+fi
+echo "using store number ${N}"
+pkill -9 -f "rx-omy-provider-host" 2>/dev/null || true
+pkill -9 -f "rx-cell-runtime start" 2>/dev/null || true
+pkill -9 -f "rx-opcua-aggregator" 2>/dev/null || true
+sleep 1
+rm -f /tmp/teach${N}.db /tmp/teach-provider3.sock /tmp/omy-telemetry.sock
+/opt/rx/stage/bin/rx-cell-runtime provision --store /tmp/teach${N}.db --cell cell-1 --stream stream-1 --profile-digest ${PROFILE_DIGEST} --schema-digest schema-v1
+nohup /opt/rx/stage/bin/rx-omy-provider-host --socket /tmp/teach-provider3.sock --store /tmp/omy-provider${N}.db --bridge 172.18.0.1:7601 --dispatch --telemetry-socket /tmp/omy-telemetry.sock --at-target-rad 0.02 > /tmp/provider${N}.log 2>&1 &
+sleep 1
+nohup /opt/rx/stage/bin/rx-cell-runtime start --store /tmp/teach${N}.db --socket /tmp/teach-command3.sock --cell cell-1 --stream stream-1 --catalog contracts/catalog --profile tests/profiles/teach_min.machine_profile.yaml --provider-socket /tmp/teach-provider3.sock > /tmp/runtime${N}.log 2>&1 &
+sleep 1.5
+nohup /opt/rx/stage/bin/rx-opcua-aggregator /tmp/teach${N}.db /tmp/teach${N}-adapter.txt /tmp/teach${N}-invocation.txt cell-1 /tmp/teach-command3.sock /tmp/omy-telemetry.sock > /tmp/aggregator${N}.log 2>&1 &
+sleep 1.5
+echo "=== provider ==="; cat /tmp/provider${N}.log
+echo "=== runtime ==="; cat /tmp/runtime${N}.log
+echo "=== aggregator (tail) ==="; tail -3 /tmp/aggregator${N}.log
+```
+
+이 스크립트는 **rx-platform 컨테이너 쪽(provider/runtime/aggregator)만**
+재기동한다. Isaac Sim/pendant_sim/omy_bridge/RViz(아래 "Isaac Sim 쪽" 4개
+프로세스)는 별개이고, 한번 떠 있으면 rx-platform을 몇 번을 재기동해도 안
+건드려도 된다 — 심지어 대부분의 fault도 이쪽을 재기동할 필요가 없다.
+
+### 수동 기동 순서 (참고용 — 위 스크립트가 하는 일을 그대로 풀어쓴 것)
 
 `rx-platform` 컨테이너 안에서, 이 순서로 기동한다 — provider가 먼저 떠서
 브릿지에 연결된 뒤에 runtime을, runtime이 뜬 뒤에 aggregator를 띄워야 한다.
@@ -134,7 +190,7 @@ because the 2.x line is still in pre-release. Drop the source entry once
 /opt/rx/stage/bin/rx-omy-provider-host \
   --socket /tmp/teach-provider3.sock --store /tmp/omy-providerN.db \
   --bridge 172.18.0.1:7601 --dispatch --telemetry-socket /tmp/omy-telemetry.sock \
-  --at-target-rad 0.01
+  --at-target-rad 0.02
 
 # 3) runtime
 /opt/rx/stage/bin/rx-cell-runtime start \
@@ -149,16 +205,18 @@ because the 2.x line is still in pre-release. Drop the source entry once
   cell-1 /tmp/teach-command3.sock /tmp/omy-telemetry.sock
 ```
 
-Isaac Sim 쪽(별도 컨테이너 3개, 순서대로):
+### Isaac Sim 쪽 4개 프로세스 — 한 번만 띄우고, 절대 중복 실행하지 말 것
 
 ```bash
 # aw_ws 컨테이너: Isaac Sim
 ./third_party/IsaacLab/isaaclab.sh -p scripts/omy_cell_demo.py \
   --grasp friction --control rx --rx-localhost --headless
 
-# cyclo_jazzy 컨테이너: pendant_sim(가짜 ros2_control) + omy_bridge
+# cyclo_jazzy 컨테이너: pendant_sim(가짜 ros2_control)
 export PENDANT_RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
 ros2 launch pendant_sim isaac.launch.py
+
+# cyclo_jazzy 컨테이너: omy_bridge
 ros2 run omy_bridge omy_bridge 0.0.0.0 7601
 
 # 필요하면 RViz로 눈으로 확인 (rx_poc/install/setup.bash 소싱 필수 —
@@ -167,9 +225,41 @@ source install/setup.bash && ros2 run rviz2 rviz2 \
   -d install/open_manipulator_description/share/open_manipulator_description/rviz/open_manipulator.rviz
 ```
 
-모션 도어가 처음엔 INHIBITED로 닫혀 있어서 Jog를 눌러도 아무 반응이 없을 수
-있다 — `rx-omy-cell --host <bridge-ip> --port 7601 --servo on --dispatch`로
-한 번 열어줘야 한다 (`device.permit_motion!`).
+**절대 이 4개 명령을 이미 떠 있는데 또 실행하지 않는다.** `pendant_sim`이나
+`omy_bridge`를 중복 실행하면 `ros2_control_node` 두 개가 같은 Isaac Sim
+DDS 토픽(`/isaac_joint_states`, `/isaac_joint_commands`)을 놓고 서로
+충돌해서 — 트래젝토리가 랜덤하게 무시되는 것처럼 보인다(2026-08-26 새벽에
+정확히 이 증상으로 몇 시간을 날렸다). 확인법:
+
+```bash
+docker exec cyclo_jazzy bash -lc \
+  "ps aux | grep -E 'omy_bridge|ros2_control_node|isaac.launch|rviz2' | grep -v grep | grep -v defunct"
+```
+
+`ros2_control_node`/`omy_bridge`/`isaac.launch.py`가 각각 **한 줄씩만**
+나와야 정상이다. 두 줄 이상 보이면(특히 `ros2_control_node`) 나중에 뜬
+쪽의 PID를 `kill -9`로 정리한다 — 어느 쪽이 나중에 떴는지는 `ps aux`
+출력의 START 시각 컬럼으로 판단한다.
+
+모션 도어는 pendant_sim/omy_bridge를 (재)기동할 때마다 기본 INHIBITED로
+닫혀 있어서 Jog를 눌러도 아무 반응이 없다 — `rx-platform` 재시작과는
+무관하게, **omy_bridge 자체를 새로 띄웠을 때만** 다시 열어주면 된다:
+
+```bash
+/opt/rx/stage/bin/rx-omy-cell --host 172.18.0.1 --port 7601 --servo on --dispatch
+```
+
+이 명령은 자체적으로 8초짜리 프로브 이동을 하나 실행하는데, 그 프로브 자체가
+아래 "알려진 제약"의 Isaac Sim 미실행 문제에 걸려서 가끔
+`terminate called ... provider lifecycle exceeded its bounded poll budget`로
+죽는다 — 그래도 `device.permit_motion!` 자체(도어를 여는 것)는 프로브
+이동 전에 이미 서버에 반영되니, 크래시가 나도 도어는 열려 있다. 안심하고
+Jog를 눌러보면 된다. 정 불안하면 `omy_bridge` 로그에서 `motion PERMITTED`
+줄이 찍혔는지 확인:
+
+```bash
+docker exec cyclo_jazzy bash -lc "tail -5 /tmp/omy_bridge_clean.log"
+```
 
 ### job이 fault 났을 때 (RECOVERY_REQUIRED)
 
@@ -178,18 +268,12 @@ Jog/Program 실행 중 job 하나가 실패하면(아래 "알려진 제약"의 I
 뒤로는 뭘 눌러도 `AUTHORIZE_RUN_FAILED: RECOVERY_REQUIRED`만 뜬다 — 몇 초
 기다린다고 풀리지 않는다. 지금은 이걸 OPC-UA로 풀어주는 가벼운 "Recover"
 메서드가 없다(도메인 로직엔 `ApproveRecovery`가 있지만 role/physical_mode/
-held-declaration 전제조건이 걸려 있어 아직 연결 안 함) — **provider,
-runtime, aggregator 세 프로세스를 전부 죽이고 새 store 번호로 다시 띄우는
-것만이 지금 유일한 복구 방법**이다:
-
-```bash
-# rx-platform 컨테이너 안
-pkill -9 -f 'rx-omy-provider-host'
-pkill -9 -f 'rx-cell-runtime start'
-pkill -9 -f 'rx-opcua-aggregator'
-sleep 1
-# 그 다음 위 1)~4)를 새 N으로 다시 실행
-```
+held-declaration 전제조건이 걸려 있어 아직 연결 안 함 — 제대로 만들려면
+그 전제조건들을 검증하며 새로 짜야 해서, 급하게 붙이는 대신 지금은 보류함).
+**"빠른 시작"의 `restart_stack.sh`를 인자 없이 실행하는 것이 지금 유일한
+복구 방법**이다 — Isaac Sim/pendant_sim/omy_bridge는 그대로 두고
+rx-platform 세 프로세스만 새 store로 재기동되므로, GUI에서 재연결만 하면
+바로 다시 쓸 수 있다.
 
 ### 실물 로봇 연결 시 (내일)
 
@@ -207,13 +291,22 @@ TCP)로 떠 있다고 가정. RViz/Isaac Sim 단계는 실물에서는 필요 �
   것이므로, Isaac Sim 검증에는 문제없지만 **실물 로봇에 연결하기 전에 이
   부분을 반드시 다시 검토해야 한다** — 진짜 안전 인터록이 붙기 전까지는 이
   값이 항상 참을 반환한다는 뜻이다.
-- **Isaac Sim이 가끔(대략 30번 중 1번꼴) Jog 트래젝토리를 아예 실행하지
+- **Isaac Sim이 가끔(대략 10~15번에 1번꼴) Jog 트래젝토리를 아예 실행하지
   않는다** — `/joint_states` 속도가 0으로 유지되는 걸 직접 확인해서 RX
   코드가 아니라 Isaac Sim/`topic_based_ros2_control` 쪽 문제로 확인됨
-  (2026-08-25/26 검증). `at_target_rad`를 넓혀도 고쳐지지 않는 유형(진짜로
-  안 움직인 것)이라 임계값 튜닝으로는 못 없앤다 — 실물 로봇의 자체 모터
-  컨트롤러에는 이 실패 모드가 없을 것으로 보이지만, 내일 실물 연결 시에도
-  첫 며칠은 이 가능성을 염두에 두고 지켜볼 것.
+  (2026-08-25/26 검증). `at_target_rad`를 넓혀도 완전히 없어지지 않는
+  유형(관측된 실패 오차가 0.016~0.036 rad로 넓게 퍼져 있어, 임계값을
+  올리면 일부는 잡히지만 진짜로 안 움직인 큰 오차는 여전히 걸린다) — 실물
+  로봇의 자체 모터 컨트롤러에는 이 실패 모드가 없을 것으로 보이지만, 내일
+  실물 연결 시에도 첫 며칠은 이 가능성을 염두에 두고 지켜볼 것. Fault가
+  나면 위 "job이 fault 났을 때" 절대로 `restart_stack.sh`(인자 없이)로
+  복구한다.
+- **pendant_sim/omy_bridge를 중복 실행하면 위 실패율이 훨씬 심해진다**
+  (2026-08-26 새벽 확인 — 중복된 `ros2_control_node` 두 개가 같은 DDS
+  토픽을 놓고 충돌하면서 거의 모든 클릭이 실패하는 것처럼 보였다. 정리하고
+  나니 원래의 10~15번에 1번꼴로 돌아왔다). 이 두 실패 모드를 구분하려면
+  위 "Isaac Sim 쪽 4개 프로세스" 절의 `ps aux` 확인 명령으로 중복부터
+  배제할 것.
 
 ## TODO
 
